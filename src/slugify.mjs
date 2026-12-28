@@ -1,2 +1,2 @@
-// A first attempt that forgets punctuation, so the tests fail.
-console.log(process.argv[2].toLowerCase().replaceAll(" ", "-"));
+const words = process.argv[2].toLowerCase().match(/[a-z0-9]+/g) ?? [];
+console.log(words.join("-"));
