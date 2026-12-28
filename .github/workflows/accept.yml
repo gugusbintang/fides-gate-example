@@ -1,0 +1,83 @@
+# Runs the agreed tests and, if they pass, asks GitHub for a signed proof and claims the payment.
+#
+# The developer's repository calls this file at the agreed commit. The contract checks that commit,
+# so the developer cannot change anything here. Nothing in the `prove` job may come from a
+# checkout: whoever controls code in that job can ask GitHub for any proof.
+name: fides-gate acceptance
+on:
+  workflow_call:
+    inputs:
+      contract: { type: string, required: true }
+      job-id: { type: string, required: true }
+      test-commit: { type: string, required: true }
+permissions: {}
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: { contents: read }
+    steps:
+      - name: Get the tests of the client
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.test-commit }}
+          path: tests
+          persist-credentials: false
+      - name: Get the work of the developer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: work
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Run the tests
+        working-directory: tests
+        env:
+          TEST_COMMIT: ${{ inputs.test-commit }}
+          WORK_DIR: ${{ github.workspace }}/work
+        run: |
+          test "$(git rev-parse HEAD)" = "$TEST_COMMIT"
+          node --test "acceptance/*.test.mjs"
+  prove:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: { actions: read, id-token: write }
+    env:
+      CONTRACT: ${{ inputs.contract }}
+      JOB_ID: ${{ inputs.job-id }}
+      TEST_COMMIT: ${{ inputs.test-commit }}
+      STELLAR_NETWORK: testnet
+    steps:
+      # The proof only says that this job ran on a machine of GitHub. A developer could send the
+      # test job to their own machine and fake the result, so ask GitHub where it ran.
+      - name: Check that the tests ran on a machine of GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          hosted=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" --jq '
+            [.jobs[] | select(.conclusion == "success")] as $done
+            | .total_count <= 100
+              and any($done[]; .name | endswith(" / test"))
+              and all($done[]; .runner_group_id == 0 and .runner_group_name == "GitHub Actions")')
+          if [ "$hosted" != true ]; then
+            echo "::error::The tests did not run on a machine of GitHub."
+            exit 1
+          fi
+      - uses: stellar/stellar-cli@91ab0ef30cfe5c01264433970f496d54fac70b7a # v30.1.0
+        with: { version: 30.1.0 }
+      # Claiming needs an account for the network fee. It holds test money and is thrown away.
+      - name: Make a temporary testnet account
+        run: stellar keys generate claimer --fund
+      - name: Get the proof from GitHub and claim the payment
+        run: |
+          audience="fides-gate:v1:$CONTRACT:$JOB_ID:$TEST_COMMIT:$GITHUB_SHA"
+          proof=$(curl -sSf --get "$ACTIONS_ID_TOKEN_REQUEST_URL" \
+            --data-urlencode "audience=$audience" \
+            -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" | jq -r .value)
+          echo "::add-mask::$proof"
+          stellar contract invoke --id "$CONTRACT" --source claimer -- \
+            claim --job_id "$JOB_ID" --github_token "$(printf %s "$proof" | xxd -p | tr -d '\n')"
