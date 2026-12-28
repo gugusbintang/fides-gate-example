@@ -1,0 +1,14 @@
+name: Submit work
+on: workflow_dispatch
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+jobs:
+  fides-gate:
+    uses: gugusbintang/fides-gate-example/.github/workflows/accept.yml@37dab5c536e5699a2f050d03894f4c5f5bcc2a6c
+    with:
+      contract: CDQGNJRTU2GESKKFOFT42RM2CJ56ND67E7HY5MXDNVGZOBGXZOIJSSOS
+      job-id: "3"
+      test-commit: 37dab5c536e5699a2f050d03894f4c5f5bcc2a6c
+
